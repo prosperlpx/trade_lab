@@ -2,14 +2,7 @@
 
 ## Shared strategy boundary
 
-The two principal VWAP simulation entry points now call the same maintained implementation as live monitoring:
-
-- `backtests/vwap_backtest.py` runs the full available history.
-- `backtests/recent_backtest.py` runs from its configured New York calendar start date.
-- Both call `trade_lab.backtest.run_backtest()`, which calls `trade_lab.strategy.prepare()` and `trade_lab.strategy.first_signal()`.
-- The live monitor uses the same preparation and first-signal functions. Entry conditions, VWAP, ATR, New York session selection, stop distance, target distance, and first-setup selection therefore have one source of truth.
-
-The scripts no longer contain independent VWAP, ATR, entry, or stop/target calculations. `monthly_seasonality.py` remains a separate descriptive NQ daily-volatility analysis; `verify_recent_trade.py` is a manual single-trade outcome checker, not a strategy backtest; `analyze_live_trades.py` summarizes legacy manual alert logs. Those utilities do not define the strategy.
+The maintained live monitor and backtests use the same `trade_lab.strategy.prepare()` and `first_signal()` functions. Signal conditions, VWAP, ATR, New York session selection, stop distance, target distance, and first-setup selection have one source of truth.
 
 ## Run
 
@@ -21,26 +14,26 @@ python backtests/vwap_backtest.py
 python backtests/recent_backtest.py
 ```
 
-Input is `data/us100_5m.csv` in the existing downloader's `Datetime` plus OHLCV format. Timestamps are parsed as UTC and normalized through `trade_lab.data.normalize_bars()`. Indicators are calculated on the complete available input before the recent-period filter is applied, preserving ATR warm-up observations. The signal window and date grouping use `America/New_York`, not machine-local time or a fixed Lagos offset.
+Input is `data/us100_5m.csv` in the downloader's `Datetime` plus OHLCV format. Timestamps are parsed as UTC. Indicators are calculated on the complete input before recent-period filtering, preserving ATR warm-up observations. Session logic uses `America/New_York`.
 
-Both runners use `StrategyConfig.from_env()`, exactly as live monitoring does. Account size, risk percentage, daily loss percentage, ATR period and multiplier, reward/risk, VWAP tolerance, and sizing assumptions therefore come from the shared defaults or the same supported environment variables. The prior standalone scripts' differing $5,000/0.5%/1.5R and $10,000/1%/1.3R constants are not preserved as separate strategy variants.
+## Execution simulation
 
-## Execution simulation contract
+`run_backtest()` accepts a `BacktestCosts` value:
 
-Signal parity does not make historical fills equivalent to live broker fills. The execution layer has explicit candle-level assumptions:
+- `spread_points`: full bid/ask spread in instrument price points.
+- `slippage_points`: adverse slippage applied independently to entry and exit fills.
+- `commission_per_unit`: account-currency commission per unit, per side.
 
-- Entry is at the signal bar close; exit checks begin on the next 5-minute bar.
-- Only subsequent bars inside the configured New York signal window are considered for exits.
-- If stop and target are both touched in one candle, the stop is assumed first (conservative ordering).
-- A stop gapped through fills at the worse bar open; a target is filled at its target price without favorable gap improvement.
-- Positions with neither level touched by the end of the window are reported as `OPEN`, with a separate mark-to-market value. They are excluded from realized P&L, win rate, profit factor, and realized drawdown.
-- Sizing uses shared `units_for_risk()` and the configured risk budget. It represents abstract units; it is not broker-validated CFD lot sizing.
-- Spread, commission, financing, market impact, and ordinary slippage are not modeled. The gap-stop rule is the only explicit adverse execution adjustment.
+Position size is reduced so modeled stop risk, including round-trip spread, slippage, and commission, does not exceed the configured risk budget. The ledger reports signal price, modeled fills, gross P&L, execution costs, net P&L, risk budget, and R multiple. The summary reports average/expectancy R and aggregate execution costs.
 
-These assumptions are simulation conventions, not facts about executable fills. Changing them requires tests and a corresponding documentation update.
+Defaults are zero-cost for backwards compatibility. A zero-cost run is not a realistic performance estimate. Supply costs measured from the actual Exness demo instrument specification and observed fills before interpreting results. QQQ input data is still not the broker's US100 price series, so this cost model does not establish broker fill parity.
 
-## Output and interpretation
+When an `InstrumentSpec` is supplied to `run_backtest()`, sizing and P&L use that instrument's tick size, tick value, quantity unit, minimum/step/maximum quantity, and an explicit `value_to_account_rate`. This supports share- and lot-denominated instruments without treating one lot as one share. The conversion rate must convert the tick-value currency into the account currency; it is not fetched or guessed automatically. Without an instrument specification, the legacy price-unit calculation remains for compatibility.
 
-The scripts write a trade ledger CSV under `data/`. It distinguishes `CLOSED` from `OPEN`, realized P&L from unrealized P&L, and includes entry, stop, target, exit, units, and exit reason. Summary metrics use closed trades only.
+For instrument-aware runs, spread and slippage are specified in price points, while `commission_per_unit` is account-currency commission per quantity unit per side. The legacy no-instrument path retains its historical price-unit commission convention; do not mix that legacy convention with broker commission figures.
 
-A backtest is not evidence of profitability. Before making performance claims, record data provider, symbol, download timestamp, interval, coverage, configuration, strategy revision, execution assumptions, and out-of-sample methodology. QQQ/NQ data and the configured CFD assumptions are not interchangeable with broker execution prices. Do not compare historical results produced by the old standalone calculations with the migrated results as if they were the same experiment.
+OHLC stop/target triggers remain conservative: stop wins same-candle collisions, stop gaps fill at the worse open, and target gaps do not receive favorable improvement. Entry is still modeled at the signal bar close; this is a research convention, not a guarantee that a live order can fill there. Open trades are marked separately and excluded from realized metrics.
+
+## Interpretation
+
+Compare the same dataset and strategy revision across cost scenarios. Record the data source, symbol, download timestamp, interval, configuration, cost assumptions, and in/out-of-sample split. Do not tune parameters on the final holdout set. Backtest results are not evidence of future profitability.

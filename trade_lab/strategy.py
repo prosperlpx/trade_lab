@@ -8,7 +8,7 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from .config import StrategyConfig
+from .config import StrategyParameters
 from .indicators import atr, session_vwap
 from .sessions import NY, in_window, window_mask
 
@@ -32,16 +32,19 @@ class Signal:
         return "LONG" if self.direction == LONG else "SHORT"
 
 
-def prepare(df: pd.DataFrame, cfg: StrategyConfig) -> pd.DataFrame:
+def prepare(df: pd.DataFrame, cfg: StrategyParameters) -> pd.DataFrame:
     """Return a copy of ``df`` with VWAP and ATR columns added."""
     out = df.sort_index().copy()
     out["VWAP"] = session_vwap(out)
     out["ATR"] = atr(out, cfg.atr_period)
+    lookback = cfg.filters.vwap_slope_lookback
+    out["VWAP_SLOPE_ATR"] = out["VWAP"].diff(lookback) / out["ATR"]
+    out["ATR_PCT"] = out["ATR"] / out["Close"].abs() * 100.0
     return out
 
 
 def signal_for_bar(
-    ts: pd.Timestamp, bar: pd.Series, cfg: StrategyConfig
+    ts: pd.Timestamp, bar: pd.Series, cfg: StrategyParameters
 ) -> Signal | None:
     """Evaluate one closed bar that already has VWAP and ATR values.
 
@@ -54,9 +57,32 @@ def signal_for_bar(
         return None
 
     close = float(bar["Close"])
+    low = float(bar["Low"])
+    high = float(bar["High"])
+    filters = cfg.filters
+    atr_pct = bar.get("ATR_PCT", np.nan)
+    slope = bar.get("VWAP_SLOPE_ATR", np.nan)
+    if filters.min_atr_pct is not None and (pd.isna(atr_pct) or atr_pct < filters.min_atr_pct):
+        return None
+    if filters.max_atr_pct is not None and (pd.isna(atr_pct) or atr_pct > filters.max_atr_pct):
+        return None
     risk = cfg.atr_stop_mult * float(bar_atr)
 
-    if close > vwap and float(bar["Low"]) <= vwap * (1 + cfg.vwap_tolerance):
+    if close > vwap and low <= vwap * (1 + cfg.vwap_tolerance):
+        if (
+            filters.max_pullback_atr is not None
+            and max(0.0, float(vwap) - low) / float(bar_atr)
+            > filters.max_pullback_atr
+        ):
+            return None
+        if (
+            filters.min_directional_vwap_slope_atr is not None
+            and (
+                pd.isna(slope)
+                or float(slope) < filters.min_directional_vwap_slope_atr
+            )
+        ):
+            return None
         return Signal(
             time=ts,
             direction=LONG,
@@ -65,7 +91,21 @@ def signal_for_bar(
             target=close + risk * cfg.reward_risk,
             risk_distance=risk,
         )
-    if close < vwap and float(bar["High"]) >= vwap * (1 - cfg.vwap_tolerance):
+    if close < vwap and high >= vwap * (1 - cfg.vwap_tolerance):
+        if (
+            filters.max_pullback_atr is not None
+            and max(0.0, high - float(vwap)) / float(bar_atr)
+            > filters.max_pullback_atr
+        ):
+            return None
+        if (
+            filters.min_directional_vwap_slope_atr is not None
+            and (
+                pd.isna(slope)
+                or -float(slope) < filters.min_directional_vwap_slope_atr
+            )
+        ):
+            return None
         return Signal(
             time=ts,
             direction=SHORT,
@@ -77,7 +117,7 @@ def signal_for_bar(
     return None
 
 
-def first_signal(prepared: pd.DataFrame, cfg: StrategyConfig, day: date) -> Signal | None:
+def first_signal(prepared: pd.DataFrame, cfg: StrategyParameters, day: date) -> Signal | None:
     """First setup of a New York trading day, scanning in-window bars in order.
 
     The strategy takes at most one trade per day, so the first qualifying bar
@@ -95,7 +135,7 @@ def first_signal(prepared: pd.DataFrame, cfg: StrategyConfig, day: date) -> Sign
     return None
 
 
-def latest_signal(prepared: pd.DataFrame, cfg: StrategyConfig) -> Signal | None:
+def latest_signal(prepared: pd.DataFrame, cfg: StrategyParameters) -> Signal | None:
     """Signal for the newest bar of a prepared frame, only inside the window."""
     if prepared.empty:
         return None
