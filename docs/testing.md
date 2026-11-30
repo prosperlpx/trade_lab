@@ -11,11 +11,11 @@ Tests use synthetic bars and fakes. They establish deterministic conformance to 
 ```bash
 python -m pip install -e ".[dev]"
 python -m pytest -q
-ruff check .
+ruff check trade_lab backtests/_common.py backtests/vwap_backtest.py backtests/recent_backtest.py tests
 python scripts/verify_docs.py
 ```
 
-CI runs the same repository-wide Ruff, pytest, and documentation checks. All tracked Python files, including standalone research utilities, are included in lint.
+CI runs the same Ruff, pytest, and documentation checks. The maintained backtest entry points and their shared helper are included in lint. Unrelated historical utilities remain separate research tools.
 
 ## Strategy and parity checks
 
